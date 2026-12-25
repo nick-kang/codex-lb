@@ -93,3 +93,22 @@ def test_context_rejects_non_string_item_type_without_rewriting(context_request,
     original = copy.deepcopy(context_request)
     assert not responses_payload_is_account_neutral_fresh_replay(context_request)
     assert context_request == original
+
+
+def test_desktop_client_metadata_is_account_neutral(context_request):
+    context_request["client_metadata"] |= {
+        "originator": "Codex Desktop",
+        "parent_turn_id": "00000000-0000-4000-8000-000000000006",
+    }
+    original = copy.deepcopy(context_request)
+    assert responses_payload_is_account_neutral_fresh_replay(context_request)
+    assert context_request == original
+
+
+@pytest.mark.parametrize(
+    "field,value",
+    [("originator", ""), ("parent_turn_id", {"id": "turn"}), ("account_id", "stored_owner")],
+)
+def test_client_metadata_stays_closed_and_typed(context_request, field, value):
+    context_request["client_metadata"][field] = value
+    assert not responses_payload_is_account_neutral_fresh_replay(context_request)

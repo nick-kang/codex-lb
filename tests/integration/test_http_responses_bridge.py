@@ -11951,6 +11951,8 @@ async def test_http_bridge_rate_limited_owner_preserves_reset_and_recovers_full_
             *history[1:],
         ]
         history = [*first_input, *tool_items, *history[1:]]
+        # Codex Desktop labels every request, including subagent turns.
+        resend_body["client_metadata"] = {"originator": "Codex Desktop", "parent_turn_id": "turn_parent"}
         if client_anchor:
             resend_body["previous_response_id"] = "resp_reset_owner_1"
 

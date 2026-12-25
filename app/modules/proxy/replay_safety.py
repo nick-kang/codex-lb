@@ -132,6 +132,8 @@ _ACCOUNT_NEUTRAL_APPLY_PATCH_OPERATION_FIELDS = {
 _ACCOUNT_NEUTRAL_REASONING_CONFIG_FIELDS = frozenset({"effort", "summary", "context"})
 _ACCOUNT_NEUTRAL_CLIENT_METADATA_FIELDS = frozenset(
     {
+        "originator",
+        "parent_turn_id",
         "session_id",
         "thread_id",
         "turn_id",
