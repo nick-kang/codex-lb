@@ -38,6 +38,12 @@ logger = logging.getLogger(__name__)
 # exercise the loop with a short interval.
 _REFRESH_INTERVAL_SECONDS = 300
 
+# Quota exhaustion pauses inference, not entitlement: the account still supports
+# its models and still owns its conversations. Dropping it here would remove its
+# plan from the catalog, so owner checks would report a policy conflict instead
+# of a temporarily unavailable owner.
+_CATALOG_ACCOUNT_STATUSES = frozenset({AccountStatus.ACTIVE, AccountStatus.RATE_LIMITED, AccountStatus.QUOTA_EXCEEDED})
+
 
 @dataclass(slots=True)
 class _TransportRecoveryState:
@@ -211,7 +217,7 @@ async def _persist_registry_state_and_bump() -> None:
 def _group_by_plan(accounts: list[Account]) -> dict[str, list[Account]]:
     grouped: dict[str, list[Account]] = {}
     for account in accounts:
-        if account.status != AccountStatus.ACTIVE:
+        if account.status not in _CATALOG_ACCOUNT_STATUSES:
             continue
         plan_type = account.plan_type
         if not plan_type:

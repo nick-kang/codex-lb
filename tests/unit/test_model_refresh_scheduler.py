@@ -498,6 +498,19 @@ async def test_refresh_once_closes_account_read_session_before_fetch_models(
     await scheduler._refresh_once()
 
 
+def test_catalog_refresh_keeps_quota_limited_accounts_and_skips_unusable_ones() -> None:
+    accounts = []
+    for status in AccountStatus:
+        account = _account(status.value)
+        account.plan_type = f"plan-{status.value}"
+        account.status = status
+        accounts.append(account)
+
+    grouped = scheduler_module._group_by_plan(accounts)
+
+    assert set(grouped) == {"plan-active", "plan-rate_limited", "plan-quota_exceeded"}
+
+
 @pytest.mark.asyncio
 async def test_refresh_once_clears_registry_when_no_active_accounts(
     monkeypatch: pytest.MonkeyPatch,

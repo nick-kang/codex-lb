@@ -12,6 +12,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
+import app.core.openai.model_refresh_scheduler as scheduler_module
 import app.modules.proxy.load_balancer as load_balancer_module
 from app.core.balancer import (
     ERROR_BACKOFF_THRESHOLD,
@@ -20,6 +21,7 @@ from app.core.balancer import (
     evaluate_routing_pool,
     select_account,
 )
+from app.core.openai.model_registry import ModelRegistry, UpstreamModel
 from app.core.utils.time import utcnow
 from app.db.models import Account, AccountStatus, StickySession, StickySessionKind, UsageHistory
 from app.modules.accounts.repository import AccountsRepository
@@ -1235,6 +1237,82 @@ async def test_required_continuity_owner_policy_conflict_does_not_fallback(
 
     assert selection.account is None
     assert selection.error_code == load_balancer_module.CONTINUITY_OWNER_POLICY_CONFLICT
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("limited_status", [AccountStatus.RATE_LIMITED, AccountStatus.QUOTA_EXCEEDED])
+async def test_catalog_refresh_keeps_quota_limited_owner_inside_account_policy(
+    selection_cache: AccountSelectionCache,
+    monkeypatch: pytest.MonkeyPatch,
+    limited_status: AccountStatus,
+) -> None:
+    """The only account of a plan stays a valid owner while its quota is exhausted."""
+    now = int(time.time())
+    owner = _account("contract-limited-owner")
+    owner.status = limited_status
+    owner.reset_at = now + 3 * 3600
+    owner.blocked_at = now
+    alternate = _account("contract-limited-alternate")
+    alternate.plan_type = "pro"
+    model = UpstreamModel(
+        slug="gpt-catalog-test",
+        display_name="gpt-catalog-test",
+        description="Catalog test model",
+        context_window=128_000,
+        input_modalities=("text",),
+        supported_reasoning_levels=(),
+        default_reasoning_level=None,
+        supports_reasoning_summaries=False,
+        support_verbosity=False,
+        default_verbosity=None,
+        prefer_websockets=False,
+        supports_parallel_tool_calls=True,
+        supported_in_api=True,
+        minimal_client_version=None,
+        priority=0,
+        available_in_plans=frozenset(),
+        raw={},
+    )
+    registry = ModelRegistry()
+
+    @asynccontextmanager
+    async def background_session() -> AsyncGenerator[SimpleNamespace]:
+        yield SimpleNamespace(expunge_all=lambda: None)
+
+    async def fetch(candidates: list[Account], _encryptor: object) -> scheduler_module._FetchResult:
+        return scheduler_module._FetchResult(
+            models=[model],
+            account_models={account.id: (account.plan_type, [model]) for account in candidates},
+        )
+
+    monkeypatch.setattr(scheduler_module, "get_background_session", background_session)
+    monkeypatch.setattr(
+        scheduler_module, "AccountsRepository", lambda _session: _AccountsRepository([owner, alternate])
+    )
+    monkeypatch.setattr(scheduler_module, "TokenEncryptor", lambda: None)
+    monkeypatch.setattr(scheduler_module, "_fetch_with_failover", fetch)
+    monkeypatch.setattr(scheduler_module, "_persist_registry_state_and_bump", AsyncMock())
+    monkeypatch.setattr(scheduler_module, "get_model_registry", lambda: registry)
+    monkeypatch.setattr(load_balancer_module, "get_model_registry", lambda: registry)
+    await scheduler_module.ModelRefreshScheduler(interval_seconds=60, enabled=True)._refresh_as_leader()
+    balancer, _, _, _ = _balancer(
+        [owner, alternate],
+        selection_cache,
+        primary={owner.id: _usage_row(1, owner.id, window="primary", used_percent=100.0)},
+        secondary={owner.id: _usage_row(2, owner.id, window="secondary", used_percent=100.0)},
+    )
+
+    selection = await balancer.select_account(
+        model=model.slug,
+        required_account_id=owner.id,
+        required_account_is_ownership_constraint=True,
+        required_continuity_owner=True,
+        lease_kind="stream",
+    )
+
+    assert registry.plan_types_for_model(model.slug) == {"plus", "pro"}
+    assert selection.account is None
+    assert selection.error_code != load_balancer_module.CONTINUITY_OWNER_POLICY_CONFLICT
 
 
 @pytest.mark.asyncio
